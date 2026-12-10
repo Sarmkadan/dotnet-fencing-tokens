@@ -2,6 +2,8 @@
 
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using Microsoft.Data.Sqlite;
+using Npgsql;
 
 namespace DotnetFencingTokens;
 
@@ -11,6 +13,9 @@ namespace DotnetFencingTokens;
 /// </summary>
 public sealed class LeaderElector
 {
+    /// <summary>SQLITE_ERROR: generic SQL error such as a missing table or column, or invalid SQL.</summary>
+    private const int SqliteGenericError = 1;
+
     private readonly ILeaseStore _store;
     private readonly LeaderElectionOptions _options;
     private readonly TimeProvider _time;
@@ -114,11 +119,14 @@ public sealed class LeaderElector
         var workTask = Task.Run(() => work(context), CancellationToken.None);
         var current = lease;
         var lost = false;
+        var retryAfterFailure = false;
+        Exception? renewFailure = null;
 
         while (!workTask.IsCompleted && !cancellationToken.IsCancellationRequested)
         {
             var deadline = current.ExpiresAt - _options.ClockSkewMargin;
-            var wait = Min(Jitter(_options.RenewInterval), deadline - _time.GetUtcNow());
+            var baseWait = retryAfterFailure ? _options.RetryInterval / 4 : _options.RenewInterval;
+            var wait = Min(Jitter(baseWait), deadline - _time.GetUtcNow());
             if (wait > TimeSpan.Zero)
             {
                 using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -148,6 +156,7 @@ public sealed class LeaderElector
 
                 current = renewed;
                 context.Update(renewed);
+                retryAfterFailure = false;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -155,7 +164,14 @@ public sealed class LeaderElector
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Transient store failure: keep trying until the local deadline passes.
+                if (IsPermanentRenewFailure(ex))
+                {
+                    renewFailure = ex;
+                    break;
+                }
+
+                // Transient store failure: retry after a short backoff, still bounded by the local deadline.
+                retryAfterFailure = true;
             }
         }
 
@@ -173,6 +189,7 @@ public sealed class LeaderElector
             failure = ex;
         }
 
+        failure ??= renewFailure;
         if (lost)
         {
             Publish(current, LeadershipChangeKind.Lost);
@@ -234,6 +251,16 @@ public sealed class LeaderElector
     }
 
     private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    private bool IsPermanentRenewFailure(Exception ex) =>
+        _options.IsPermanentRenewFailure is { } classify ? classify(ex) : IsPermanentSqlFailure(ex);
+
+    private static bool IsPermanentSqlFailure(Exception ex) => ex switch
+    {
+        SqliteException sqlite => sqlite.SqliteErrorCode == SqliteGenericError,
+        PostgresException postgres => postgres.SqlState.StartsWith("42", StringComparison.Ordinal),
+        _ => false,
+    };
 
     private void Publish(Lease lease, LeadershipChangeKind kind)
     {

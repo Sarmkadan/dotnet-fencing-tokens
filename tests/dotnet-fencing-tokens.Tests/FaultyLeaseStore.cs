@@ -8,6 +8,8 @@ internal sealed class FaultyLeaseStore(ILeaseStore inner) : ILeaseStore
     public volatile bool FailAcquire;
     public volatile bool FailRenew;
     public int AcquireAttempts;
+    public int RenewAttempts;
+    public volatile Exception? RenewError;
 
     public Task<Lease?> TryAcquireAsync(string name, string holder, TimeSpan duration, CancellationToken cancellationToken = default)
     {
@@ -15,8 +17,11 @@ internal sealed class FaultyLeaseStore(ILeaseStore inner) : ILeaseStore
         return FailAcquire ? throw new TimeoutException("store unreachable") : inner.TryAcquireAsync(name, holder, duration, cancellationToken);
     }
 
-    public Task<Lease?> TryRenewAsync(Lease lease, TimeSpan duration, CancellationToken cancellationToken = default) =>
-        FailRenew ? throw new TimeoutException("store unreachable") : inner.TryRenewAsync(lease, duration, cancellationToken);
+    public Task<Lease?> TryRenewAsync(Lease lease, TimeSpan duration, CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref RenewAttempts);
+        return FailRenew ? throw (RenewError ?? new TimeoutException("store unreachable")) : inner.TryRenewAsync(lease, duration, cancellationToken);
+    }
 
     public Task<bool> ReleaseAsync(Lease lease, CancellationToken cancellationToken = default) => inner.ReleaseAsync(lease, cancellationToken);
 

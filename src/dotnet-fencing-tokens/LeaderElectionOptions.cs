@@ -26,6 +26,15 @@ public sealed class LeaderElectionOptions
     /// <summary>Holder identity. Defaults to machine name, process id and a random suffix.</summary>
     public string? HolderId { get; set; }
 
+    /// <summary>
+    /// Classifies an exception thrown by a renewal. Return true for a permanent error (for example invalid SQL or a
+    /// missing table): the leader cancels its work, releases the lease and RunWhenLeaderAsync rethrows the exception.
+    /// Any other failure is retried after a backoff of about a quarter of <see cref="RetryInterval"/>, still bounded by
+    /// the local deadline. When null, the built-in rule applies: SQLite error code 1 (SQLITE_ERROR) and PostgreSQL
+    /// SQLSTATE class 42 are permanent, everything else is transient.
+    /// </summary>
+    public Func<Exception, bool>? IsPermanentRenewFailure { get; set; }
+
     /// <summary>Throws <see cref="ArgumentException"/> when the combination of values cannot work.</summary>
     public void Validate()
     {

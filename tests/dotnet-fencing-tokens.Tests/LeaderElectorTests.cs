@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Vladyslav Zaiets. Licensed under the MIT License.
 
+using Microsoft.Data.Sqlite;
+
 namespace DotnetFencingTokens.Tests;
 
 public class LeaderElectorTests
@@ -260,6 +262,152 @@ public class LeaderElectorTests
         await TestTime.PumpForAsync(clock, TimeSpan.FromSeconds(30), Step);
 
         Assert.False(cancelled);
+        Assert.Equal(1, entered);
+        await cts.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task RenewFailure_RetriedWithinRetryIntervalQuarter_NotAfterRenewInterval()
+    {
+        var clock = TestTime.NewClock();
+        var store = new FaultyLeaseStore(new InMemoryLeaseStore(clock));
+        var options = TestTime.Options("a");
+        var elector = new LeaderElector(store, options, clock);
+        using var cts = new CancellationTokenSource();
+        var entered = 0;
+        var cancelled = false;
+
+        var run = elector.RunWhenLeaderAsync("job", async ct =>
+        {
+            Interlocked.Increment(ref entered);
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            finally
+            {
+                cancelled = true;
+            }
+        }, cts.Token);
+        await TestTime.PumpUntilAsync(clock, () => entered == 1, Step);
+
+        // Fine-grained pumping: the failing and retrying renewals are each observed within one 10 ms step.
+        var fine = TimeSpan.FromMilliseconds(10);
+        store.FailRenew = true;
+        await TestTime.PumpUntilAsync(clock, () => Volatile.Read(ref store.RenewAttempts) == 1, fine, 1000);
+        var failedAt = clock.GetUtcNow();
+        store.FailRenew = false;
+        await TestTime.PumpUntilAsync(clock, () => Volatile.Read(ref store.RenewAttempts) == 2, fine, 1000);
+        var retriedAt = clock.GetUtcNow();
+
+        Assert.True(retriedAt - failedAt <= options.RetryInterval / 4 + TimeSpan.FromMilliseconds(20));
+        Assert.False(cancelled);
+        Assert.Equal(1, entered);
+
+        await cts.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task PermanentRenewFailure_ReleasesLeaseAndRethrowsWithoutRetrying()
+    {
+        var clock = TestTime.NewClock();
+        var inner = new InMemoryLeaseStore(clock);
+        var store = new FaultyLeaseStore(inner) { RenewError = new InvalidOperationException("no such table: leases") };
+        var options = TestTime.Options("a");
+        options.IsPermanentRenewFailure = ex => ex is InvalidOperationException;
+        var elector = new LeaderElector(store, options, clock);
+        var entered = 0;
+        var cancelled = false;
+
+        var run = elector.RunWhenLeaderAsync("job", async ct =>
+        {
+            Interlocked.Increment(ref entered);
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            finally
+            {
+                cancelled = true;
+            }
+        });
+        await TestTime.PumpUntilAsync(clock, () => entered == 1, Step);
+
+        store.FailRenew = true;
+        await TestTime.PumpUntilAsync(clock, () => run.IsCompleted, Step);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => run);
+        Assert.Equal("no such table: leases", ex.Message);
+        Assert.True(cancelled);
+        Assert.Equal(1, Volatile.Read(ref store.RenewAttempts));
+        Assert.Equal(string.Empty, (await inner.GetAsync("job"))!.Holder);
+    }
+
+    [Fact]
+    public async Task RenewAgainstMissingTable_DefaultClassification_EndsRunWithSqliteError()
+    {
+        var clock = TestTime.NewClock();
+        var path = Path.Combine(AppContext.BaseDirectory, $"leases-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={path};Default Timeout=30";
+        try
+        {
+            var store = new SqliteLeaseStore(connectionString, timeProvider: clock);
+            await store.EnsureSchemaAsync();
+            var elector = new LeaderElector(store, TestTime.Options("a"), clock);
+            var entered = 0;
+
+            var run = elector.RunWhenLeaderAsync("job", async ct =>
+            {
+                Interlocked.Increment(ref entered);
+                await Task.Delay(Timeout.Infinite, ct);
+            });
+            await TestTime.PumpUntilAsync(clock, () => entered == 1, Step);
+
+            await using (var connection = new SqliteConnection(connectionString))
+            {
+                await connection.OpenAsync();
+                await using var command = connection.CreateCommand();
+                command.CommandText = "DROP TABLE fencing_leases";
+                await command.ExecuteNonQueryAsync();
+            }
+
+            await TestTime.PumpUntilAsync(clock, () => run.IsCompleted, Step);
+            await Assert.ThrowsAsync<SqliteException>(() => run);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task TransientRenewFailure_WithDefaultClassification_IsRetried()
+    {
+        var clock = TestTime.NewClock();
+        var store = new FaultyLeaseStore(new InMemoryLeaseStore(clock))
+        {
+            RenewError = new InvalidOperationException("not a SQL error"),
+        };
+        var elector = new LeaderElector(store, TestTime.Options("a"), clock);
+        using var cts = new CancellationTokenSource();
+        var entered = 0;
+
+        var run = elector.RunWhenLeaderAsync("job", async ct =>
+        {
+            Interlocked.Increment(ref entered);
+            await Task.Delay(Timeout.Infinite, ct);
+        }, cts.Token);
+        await TestTime.PumpUntilAsync(clock, () => entered == 1, Step);
+
+        store.FailRenew = true;
+        await TestTime.PumpUntilAsync(clock, () => Volatile.Read(ref store.RenewAttempts) == 2, Step);
+        store.FailRenew = false;
+        await TestTime.PumpForAsync(clock, TimeSpan.FromSeconds(30), Step);
+
+        Assert.False(run.IsCompleted);
         Assert.Equal(1, entered);
         await cts.CancelAsync();
         await run.WaitAsync(TimeSpan.FromSeconds(10));
