@@ -1,0 +1,285 @@
+// Copyright (c) 2026 Vladyslav Zaiets. Licensed under the MIT License.
+
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
+
+namespace DotnetFencingTokens;
+
+/// <summary>
+/// Lease-based leader election. Acquires a named lease, runs work while it is held, renews it with jitter and
+/// cancels the work before the lease could be taken over by another holder (expiry minus clock-skew margin).
+/// </summary>
+public sealed class LeaderElector
+{
+    private readonly ILeaseStore _store;
+    private readonly LeaderElectionOptions _options;
+    private readonly TimeProvider _time;
+    private readonly Random _random;
+    private readonly Lock _subscribersGate = new();
+    private readonly List<Channel<LeadershipChange>> _subscribers = [];
+
+    /// <summary>Creates an elector.</summary>
+    /// <param name="store">Lease store shared by all candidates.</param>
+    /// <param name="options">Timing options; validated on construction.</param>
+    /// <param name="timeProvider">Clock used for delays and local deadlines.</param>
+    /// <param name="random">Jitter source; pass a seeded instance for reproducible tests.</param>
+    public LeaderElector(ILeaseStore store, LeaderElectionOptions? options = null, TimeProvider? timeProvider = null, Random? random = null)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        _store = store;
+        _options = options ?? new LeaderElectionOptions();
+        _options.Validate();
+        _time = timeProvider ?? TimeProvider.System;
+        _random = random ?? Random.Shared;
+        HolderId = string.IsNullOrEmpty(_options.HolderId)
+            ? $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid():N}"
+            : _options.HolderId;
+    }
+
+    /// <summary>Identity written into the lease when this elector holds it.</summary>
+    public string HolderId { get; }
+
+    /// <summary>
+    /// Streams leadership changes of this elector from the moment of the call. The stream ends when
+    /// <paramref name="cancellationToken"/> is cancelled.
+    /// </summary>
+    public IAsyncEnumerable<LeadershipChange> WatchAsync(CancellationToken cancellationToken = default)
+    {
+        var channel = Channel.CreateUnbounded<LeadershipChange>(new UnboundedChannelOptions { SingleReader = true });
+        lock (_subscribersGate)
+        {
+            _subscribers.Add(channel);
+        }
+
+        return ReadAsync(channel, cancellationToken);
+    }
+
+    /// <summary>Runs <paramref name="work"/> while this process is leader; see the context-based overload.</summary>
+    public Task RunWhenLeaderAsync(string leaseName, Func<CancellationToken, Task> work, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        return RunWhenLeaderAsync(leaseName, ctx => work(ctx.CancellationToken), cancellationToken);
+    }
+
+    /// <summary>
+    /// Competes for <paramref name="leaseName"/> and runs <paramref name="work"/> each time leadership is gained.
+    /// If leadership is lost the work is cancelled and the elector goes back to competing. Completes when the
+    /// work finishes on its own, or after a graceful step-down (work cancelled, lease released) when
+    /// <paramref name="cancellationToken"/> is cancelled. Exceptions from the work are rethrown after release.
+    /// </summary>
+    public async Task RunWhenLeaderAsync(string leaseName, Func<LeadershipContext, Task> work, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(leaseName);
+        ArgumentNullException.ThrowIfNull(work);
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            Lease? lease = null;
+            try
+            {
+                lease = await _store.TryAcquireAsync(leaseName, HolderId, _options.LeaseDuration, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Store unavailable: treat as "not leader" and retry later.
+            }
+
+            if (lease is null)
+            {
+                if (!await DelayAsync(Jitter(_options.RetryInterval), cancellationToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            Publish(lease, LeadershipChangeKind.Acquired);
+            var lost = await LeadAsync(lease, work, cancellationToken).ConfigureAwait(false);
+            if (!lost)
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task<bool> LeadAsync(Lease lease, Func<LeadershipContext, Task> work, CancellationToken cancellationToken)
+    {
+        using var leaderCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var context = new LeadershipContext(lease, leaderCts.Token);
+        var workTask = Task.Run(() => work(context), CancellationToken.None);
+        var current = lease;
+        var lost = false;
+
+        while (!workTask.IsCompleted && !cancellationToken.IsCancellationRequested)
+        {
+            var deadline = current.ExpiresAt - _options.ClockSkewMargin;
+            var wait = Min(Jitter(_options.RenewInterval), deadline - _time.GetUtcNow());
+            if (wait > TimeSpan.Zero)
+            {
+                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var delay = Task.Delay(wait, _time, delayCts.Token);
+                await Task.WhenAny(workTask, delay).ConfigureAwait(false);
+                delayCts.Cancel();
+                if (workTask.IsCompleted || cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
+
+            if (_time.GetUtcNow() >= deadline)
+            {
+                lost = true;
+                break;
+            }
+
+            try
+            {
+                var renewed = await _store.TryRenewAsync(current, _options.LeaseDuration, cancellationToken).ConfigureAwait(false);
+                if (renewed is null)
+                {
+                    lost = true;
+                    break;
+                }
+
+                current = renewed;
+                context.Update(renewed);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Transient store failure: keep trying until the local deadline passes.
+            }
+        }
+
+        await leaderCts.CancelAsync().ConfigureAwait(false);
+        Exception? failure = null;
+        try
+        {
+            await workTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (leaderCts.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+
+        if (lost)
+        {
+            Publish(current, LeadershipChangeKind.Lost);
+            await TryReleaseAsync(current).ConfigureAwait(false);
+        }
+        else
+        {
+            await TryReleaseAsync(current).ConfigureAwait(false);
+            Publish(current, LeadershipChangeKind.Released);
+        }
+
+        if (failure is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+        }
+
+        return lost && !cancellationToken.IsCancellationRequested;
+    }
+
+    private async Task TryReleaseAsync(Lease lease)
+    {
+        try
+        {
+            await _store.ReleaseAsync(lease, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The lease simply expires on its own if release fails.
+        }
+    }
+
+    private async Task<bool> DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(delay, _time, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    internal TimeSpan Jitter(TimeSpan baseInterval)
+    {
+        if (_options.JitterFraction == 0)
+        {
+            return baseInterval;
+        }
+
+        double factor;
+        lock (_random)
+        {
+            factor = 1 + (((_random.NextDouble() * 2) - 1) * _options.JitterFraction);
+        }
+
+        return baseInterval * factor;
+    }
+
+    private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    private void Publish(Lease lease, LeadershipChangeKind kind)
+    {
+        var change = new LeadershipChange(lease.Name, HolderId, lease.Token, kind, _time.GetUtcNow());
+        lock (_subscribersGate)
+        {
+            foreach (var subscriber in _subscribers)
+            {
+                subscriber.Writer.TryWrite(change);
+            }
+        }
+    }
+
+    private async IAsyncEnumerable<LeadershipChange> ReadAsync(Channel<LeadershipChange> channel, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                bool more;
+                try
+                {
+                    more = await channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    yield break;
+                }
+
+                if (!more)
+                {
+                    yield break;
+                }
+
+                while (channel.Reader.TryRead(out var change))
+                {
+                    yield return change;
+                }
+            }
+        }
+        finally
+        {
+            lock (_subscribersGate)
+            {
+                _subscribers.Remove(channel);
+            }
+        }
+    }
+}
