@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/dotnet-fencing-tokens/">
+    <Project Path="src/dotnet-fencing-tokens/DotnetFencingTokens.csproj" />
+  </Folder>
+  <Folder Name="/tests/" />
+  <Folder Name="/tests/dotnet-fencing-tokens.Tests/">
+    <Project Path="tests/dotnet-fencing-tokens.Tests/DotnetFencingTokens.Tests.csproj" />
+  </Folder>
+</Solution>
