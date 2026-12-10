@@ -444,6 +444,55 @@ public class LeaderElectorTests
         Assert.StartsWith(Environment.MachineName, a.HolderId, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task WatchNeverEnumerated_SubscriptionRemovedWhenTokenCancelled()
+    {
+        var clock = TestTime.NewClock();
+        var elector = new LeaderElector(new InMemoryLeaseStore(clock), TestTime.Options("a"), clock);
+        using var cts = new CancellationTokenSource();
+
+        _ = elector.WatchAsync(cts.Token);
+        Assert.Equal(1, elector.SubscriberCount);
+
+        await cts.CancelAsync();
+        Assert.Equal(0, elector.SubscriberCount);
+    }
+
+    [Fact]
+    public async Task WatchNeverRead_ThousandPublishes_BufferKeepsOnlyNewest256()
+    {
+        var clock = TestTime.NewClock();
+        var elector = new LeaderElector(new InMemoryLeaseStore(clock), TestTime.Options("a"), clock);
+        using var cts = new CancellationTokenSource();
+        var events = elector.WatchAsync(cts.Token);
+
+        // Each uncontested run publishes Acquired and Released: 500 runs = 1000 publishes.
+        for (var i = 0; i < 500; i++)
+        {
+            await elector.RunWhenLeaderAsync("job", (CancellationToken _) => Task.CompletedTask);
+        }
+
+        Assert.Equal(1, elector.SubscriberCount);
+
+        // Buffer holds publishes 745..1000: Acquired of token 373 through Released of token 500.
+        var retained = new List<LeadershipChange>();
+        await using var enumerator = events.GetAsyncEnumerator(CancellationToken.None);
+        for (var i = 0; i < 256; i++)
+        {
+            Assert.True(await enumerator.MoveNextAsync());
+            retained.Add(enumerator.Current);
+        }
+
+        Assert.Equal(373, retained[0].Token);
+        Assert.Equal(LeadershipChangeKind.Acquired, retained[0].Kind);
+        Assert.Equal(500, retained[^1].Token);
+        Assert.Equal(LeadershipChangeKind.Released, retained[^1].Kind);
+
+        await cts.CancelAsync();
+        Assert.False(await enumerator.MoveNextAsync());
+        Assert.Equal(0, elector.SubscriberCount);
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         int current;

@@ -16,6 +16,9 @@ public sealed class LeaderElector
     /// <summary>SQLITE_ERROR: generic SQL error such as a missing table or column, or invalid SQL.</summary>
     private const int SqliteGenericError = 1;
 
+    /// <summary>Buffered changes per watch subscription; when full, the oldest buffered change is dropped.</summary>
+    private const int WatchBufferCapacity = 256;
+
     private readonly ILeaseStore _store;
     private readonly LeaderElectionOptions _options;
     private readonly TimeProvider _time;
@@ -46,17 +49,25 @@ public sealed class LeaderElector
 
     /// <summary>
     /// Streams leadership changes of this elector from the moment of the call. The stream ends when
-    /// <paramref name="cancellationToken"/> is cancelled.
+    /// <paramref name="cancellationToken"/> is cancelled. The subscription is released on cancellation even if the
+    /// stream is never enumerated. Each subscription buffers at most 256 changes; a consumer that falls behind loses
+    /// the oldest buffered changes rather than growing memory.
     /// </summary>
     public IAsyncEnumerable<LeadershipChange> WatchAsync(CancellationToken cancellationToken = default)
     {
-        var channel = Channel.CreateUnbounded<LeadershipChange>(new UnboundedChannelOptions { SingleReader = true });
+        var channel = Channel.CreateBounded<LeadershipChange>(new BoundedChannelOptions(WatchBufferCapacity)
+        {
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.DropOldest,
+        });
         lock (_subscribersGate)
         {
             _subscribers.Add(channel);
         }
 
-        return ReadAsync(channel, cancellationToken);
+        // Registered outside the lock: an already-cancelled token runs the callback synchronously.
+        var registration = cancellationToken.Register(() => Unsubscribe(channel));
+        return ReadAsync(channel, registration, cancellationToken);
     }
 
     /// <summary>Runs <paramref name="work"/> while this process is leader; see the context-based overload.</summary>
@@ -274,7 +285,32 @@ public sealed class LeaderElector
         }
     }
 
-    private async IAsyncEnumerable<LeadershipChange> ReadAsync(Channel<LeadershipChange> channel, [EnumeratorCancellation] CancellationToken cancellationToken)
+    /// <summary>Number of live watch subscriptions. A subscription ends when its token is cancelled or its stream finishes.</summary>
+    internal int SubscriberCount
+    {
+        get
+        {
+            lock (_subscribersGate)
+            {
+                return _subscribers.Count;
+            }
+        }
+    }
+
+    private void Unsubscribe(Channel<LeadershipChange> channel)
+    {
+        lock (_subscribersGate)
+        {
+            _subscribers.Remove(channel);
+        }
+
+        channel.Writer.TryComplete();
+    }
+
+    private async IAsyncEnumerable<LeadershipChange> ReadAsync(
+        Channel<LeadershipChange> channel,
+        CancellationTokenRegistration registration,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         try
         {
@@ -303,10 +339,8 @@ public sealed class LeaderElector
         }
         finally
         {
-            lock (_subscribersGate)
-            {
-                _subscribers.Remove(channel);
-            }
+            registration.Dispose();
+            Unsubscribe(channel);
         }
     }
 }
