@@ -177,9 +177,12 @@ public sealed class LeaderElector
                 break;
             }
 
+            // The local deadline also bounds an in-flight renewal, so a hung store cannot keep this node leading past it.
+            using var renewCts = new CancellationTokenSource(deadline - _time.GetUtcNow(), _time);
+            using var renewLinked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, renewCts.Token);
             try
             {
-                var renewed = await _store.TryRenewAsync(current, _options.LeaseDuration, cancellationToken).ConfigureAwait(false);
+                var renewed = await _store.TryRenewAsync(current, _options.LeaseDuration, renewLinked.Token).ConfigureAwait(false);
                 if (renewed is null)
                 {
                     lost = true;
@@ -192,6 +195,11 @@ public sealed class LeaderElector
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                break;
+            }
+            catch (OperationCanceledException) when (renewCts.IsCancellationRequested)
+            {
+                lost = true;
                 break;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -208,6 +216,12 @@ public sealed class LeaderElector
         }
 
         await leaderCts.CancelAsync().ConfigureAwait(false);
+        if (lost)
+        {
+            // Published before waiting for the work so watchers learn of the step-down even if the work ignores its token.
+            Publish(current, LeadershipChangeKind.Lost);
+        }
+
         Exception? failure = null;
         try
         {
@@ -224,7 +238,6 @@ public sealed class LeaderElector
         failure ??= renewFailure;
         if (lost)
         {
-            Publish(current, LeadershipChangeKind.Lost);
             await TryReleaseAsync(current).ConfigureAwait(false);
         }
         else
