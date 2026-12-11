@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Vladyslav Zaiets. Licensed under the MIT License.
 
+using System.Globalization;
+
 namespace DotnetFencingTokens;
 
 /// <summary>Timing configuration for <see cref="LeaderElector"/>.</summary>
@@ -42,30 +44,45 @@ public sealed class LeaderElectionOptions
     /// </summary>
     public Func<Exception, bool>? IsPermanentRenewFailure { get; set; }
 
-    /// <summary>Throws <see cref="ArgumentException"/> when the combination of values cannot work.</summary>
+    /// <summary>Throws <see cref="ArgumentException"/> when a value is out of range or the combination of values cannot work.</summary>
     public void Validate()
     {
-        if (LeaseDuration <= TimeSpan.Zero || RenewInterval <= TimeSpan.Zero || RetryInterval <= TimeSpan.Zero)
-        {
-            throw new ArgumentException("LeaseDuration, RenewInterval and RetryInterval must be positive.");
-        }
+        var minInterval = TimeSpan.FromMilliseconds(1);
+        var maxSpan = TimeSpan.FromHours(24);
 
-        if (ClockSkewMargin < TimeSpan.Zero)
-        {
-            throw new ArgumentException("ClockSkewMargin must not be negative.");
-        }
+        ValidateTimeSpanRange(nameof(LeaseDuration), LeaseDuration, minInterval, maxSpan);
+        ValidateTimeSpanRange(nameof(RenewInterval), RenewInterval, minInterval, maxSpan);
+        ValidateTimeSpanRange(nameof(RetryInterval), RetryInterval, minInterval, maxSpan);
+        ValidateTimeSpanRange(nameof(ClockSkewMargin), ClockSkewMargin, TimeSpan.Zero, maxSpan);
 
         if (JitterFraction is < 0 or > 0.5 || double.IsNaN(JitterFraction))
         {
-            throw new ArgumentException("JitterFraction must be within [0, 0.5].");
+            throw new ArgumentException(
+                $"JitterFraction must be within [0, 0.5] (was {JitterFraction.ToString(CultureInfo.InvariantCulture)}).",
+                nameof(JitterFraction));
         }
 
         var maxRenew = RenewInterval * (1 + JitterFraction);
         if (maxRenew + ClockSkewMargin >= LeaseDuration)
         {
-            throw new ArgumentException("RenewInterval (with jitter) plus ClockSkewMargin must be shorter than LeaseDuration.");
+            throw new ArgumentException(
+                "RenewInterval (with jitter) plus ClockSkewMargin must be shorter than LeaseDuration " +
+                $"(RenewInterval {Format(RenewInterval)}, JitterFraction {JitterFraction.ToString(CultureInfo.InvariantCulture)}, " +
+                $"ClockSkewMargin {Format(ClockSkewMargin)}, LeaseDuration {Format(LeaseDuration)}).");
         }
     }
+
+    private static void ValidateTimeSpanRange(string name, TimeSpan value, TimeSpan min, TimeSpan max)
+    {
+        if (value < min || value > max)
+        {
+            throw new ArgumentException(
+                $"{name} must be between {Format(min)} and {Format(max)} (was {Format(value)}).",
+                name);
+        }
+    }
+
+    private static string Format(TimeSpan value) => value.ToString("c", CultureInfo.InvariantCulture);
 
     /// <summary>Returns a shallow copy with the same property values, so later changes to either instance do not affect the other.</summary>
     internal LeaderElectionOptions Clone() => (LeaderElectionOptions)MemberwiseClone();
