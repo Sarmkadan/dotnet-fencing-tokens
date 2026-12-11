@@ -23,6 +23,7 @@ public sealed class LeaderElector
     private readonly LeaderElectionOptions _options;
     private readonly TimeProvider _time;
     private readonly Random _random;
+    private readonly Lock _randomGate = new();
     private readonly Lock _subscribersGate = new();
     private readonly List<Channel<LeadershipChange>> _subscribers = [];
 
@@ -290,12 +291,21 @@ public sealed class LeaderElector
             return baseInterval;
         }
 
-        double factor;
-        lock (_random)
+        // Random.Shared is thread-safe and must not be locked: its monitor is public and other code may hold it.
+        double sample;
+        if (ReferenceEquals(_random, Random.Shared))
         {
-            factor = 1 + (((_random.NextDouble() * 2) - 1) * _options.JitterFraction);
+            sample = _random.NextDouble();
+        }
+        else
+        {
+            lock (_randomGate)
+            {
+                sample = _random.NextDouble();
+            }
         }
 
+        var factor = 1 + (((sample * 2) - 1) * _options.JitterFraction);
         return baseInterval * factor;
     }
 
