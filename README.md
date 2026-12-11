@@ -87,6 +87,7 @@ public sealed class ReportGenerator : ILeaderElectedService
 - Store timestamps come from the client `TimeProvider`; keep node clocks NTP-synced and size `ClockSkewMargin` above the expected skew.
 - `HolderId` must be unique per process. Because the store treats the same holder as already holding the lease, two processes that share a `HolderId` can take the lease from each other. The default generated id (machine name, process id, GUID) is unique; only set `HolderId` explicitly when each node has its own value.
 - One `LeaderElector` runs a given lease name at most once: a second `RunWhenLeaderAsync` call with a name that is still running throws `InvalidOperationException`. Different names may run concurrently on one elector.
+- A row edited by hand or damaged can make reads throw `LeaseStoreCorruptionException` (an `InvalidOperationException`) when its token is zero or negative; the message names the lease, the column and the raw value. Expiry values at or below zero read as `DateTimeOffset.UnixEpoch` (already expired) and values beyond `DateTimeOffset.MaxValue` read as `DateTimeOffset.MaxValue` (never expires). The elector treats the exception like any store failure.
 
 ## Roadmap
 

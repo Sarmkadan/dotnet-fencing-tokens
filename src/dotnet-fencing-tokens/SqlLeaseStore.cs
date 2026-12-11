@@ -12,6 +12,8 @@ namespace DotnetFencingTokens;
 /// </summary>
 public abstract partial class SqlLeaseStore : ILeaseStore
 {
+    private static readonly long MaxExpiryMs = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
+
     private readonly TimeProvider _time;
 
     /// <summary>Initializes the store for the given table.</summary>
@@ -141,7 +143,33 @@ public abstract partial class SqlLeaseStore : ILeaseStore
             return null;
         }
 
-        return new Lease(name, reader.GetString(0), reader.GetInt64(1), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2)));
+        var holder = reader.GetString(0);
+        var token = reader.GetInt64(1);
+        if (token <= 0)
+        {
+            throw new LeaseStoreCorruptionException(name, "token", token);
+        }
+
+        return new Lease(name, holder, token, ExpiryFromMs(reader.GetInt64(2)));
+    }
+
+    /// <summary>
+    /// Maps a stored expiry to an instant. Values at or below zero read as <see cref="DateTimeOffset.UnixEpoch"/> (long expired);
+    /// values beyond the largest representable instant read as <see cref="DateTimeOffset.MaxValue"/> (never expires).
+    /// </summary>
+    private static DateTimeOffset ExpiryFromMs(long expiresAtMs)
+    {
+        if (expiresAtMs <= 0)
+        {
+            return DateTimeOffset.UnixEpoch;
+        }
+
+        if (expiresAtMs > MaxExpiryMs)
+        {
+            return DateTimeOffset.MaxValue;
+        }
+
+        return DateTimeOffset.FromUnixTimeMilliseconds(expiresAtMs);
     }
 
     private static void AddParameters(DbCommand command, params (string Name, object Value)[] parameters)
