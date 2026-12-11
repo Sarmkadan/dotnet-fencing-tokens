@@ -89,6 +89,17 @@ public abstract class LeaseStoreContractTests
     }
 
     [Fact]
+    public async Task TryAcquire_SubSecondDuration_RoundTripsWithinOneMillisecond()
+    {
+        var duration = TimeSpan.FromMilliseconds(1500);
+        await Store.TryAcquireAsync("shard-1", "a", duration);
+
+        var stored = await Store.GetAsync("shard-1");
+        var drift = stored!.ExpiresAt - (Clock.GetUtcNow() + duration);
+        Assert.True(Math.Abs(drift.TotalMilliseconds) <= 1, $"ExpiresAt drifted by {drift.TotalMilliseconds} ms");
+    }
+
+    [Fact]
     public async Task TryRenew_FractionalClock_ExpiryIsNotShorterThanRequested()
     {
         var lease = await Store.TryAcquireAsync("shard-1", "a", Ttl);
@@ -104,6 +115,35 @@ public abstract class LeaseStoreContractTests
         var lease = await Store.TryAcquireAsync("shard-1", "a", Ttl);
         Clock.Advance(Ttl);
         Assert.Null(await Store.TryRenewAsync(lease!, Ttl));
+    }
+
+    [Fact]
+    public async Task Expiry_AtExactInstant_LeaseIsTakeableAndNotRenewable()
+    {
+        var old = await Store.TryAcquireAsync("shard-1", "a", Ttl);
+        Clock.Advance(Ttl);
+
+        Assert.Null(await Store.TryRenewAsync(old!, Ttl));
+        var next = await Store.TryAcquireAsync("shard-1", "b", Ttl);
+        Assert.NotNull(next);
+        Assert.Equal(2, next.Token);
+    }
+
+    [Fact]
+    public async Task Expiry_OneMillisecondBeforeExpiry_LeaseIsStillHeld()
+    {
+        var lease = await Store.TryAcquireAsync("shard-1", "a", Ttl);
+        Clock.Advance(Ttl - TimeSpan.FromMilliseconds(1));
+
+        Assert.Null(await Store.TryAcquireAsync("shard-1", "b", Ttl));
+        Assert.NotNull(await Store.TryRenewAsync(lease!, Ttl));
+    }
+
+    [Fact]
+    public async Task TryRenew_UnknownName_ReturnsNull()
+    {
+        var ghost = new Lease("never-existed", "a", 1, Clock.GetUtcNow() + Ttl);
+        Assert.Null(await Store.TryRenewAsync(ghost, Ttl));
     }
 
     [Fact]
@@ -191,6 +231,18 @@ public abstract class LeaseStoreContractTests
         Clock.Advance(Ttl);
         Assert.True(await Store.ReleaseAsync(lease!));
         Assert.Equal(lease!.Token, (await Store.GetAsync("shard-1"))!.Token);
+    }
+
+    [Fact]
+    public async Task Release_ExpiredButNotTakenOver_LeaseReadsAsUnheld()
+    {
+        var lease = await Store.TryAcquireAsync("shard-1", "a", Ttl);
+        Clock.Advance(Ttl);
+        Assert.True(await Store.ReleaseAsync(lease!));
+
+        var stored = await Store.GetAsync("shard-1");
+        Assert.Equal(string.Empty, stored!.Holder);
+        Assert.False(stored.IsHeldAt(Clock.GetUtcNow()));
     }
 
     [Theory]
