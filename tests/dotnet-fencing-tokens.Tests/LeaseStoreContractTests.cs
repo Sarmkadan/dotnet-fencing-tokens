@@ -248,6 +248,127 @@ public abstract class LeaseStoreContractTests
         Assert.Single(winners);
         Assert.Equal(2, winners[0]!.Token);
     }
+
+    [Fact]
+    public async Task TryAcquire_NullName_ThrowsArgumentNullException()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() => Store.TryAcquireAsync(null!, "a", Ttl));
+    }
+
+    [Fact]
+    public async Task TryAcquire_EmptyName_ThrowsArgumentException()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => Store.TryAcquireAsync("", "a", Ttl));
+    }
+
+    [Fact]
+    public async Task TryAcquire_NullHolder_ThrowsArgumentNullException()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() => Store.TryAcquireAsync("shard-1", null!, Ttl));
+    }
+
+    [Fact]
+    public async Task TryAcquire_EmptyHolder_ThrowsArgumentException()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => Store.TryAcquireAsync("shard-1", "", Ttl));
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(-1L)]
+    [InlineData(-TimeSpan.TicksPerHour)]
+    public async Task TryAcquire_NonPositiveDuration_ThrowsArgumentOutOfRangeException(long ticks)
+    {
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Store.TryAcquireAsync("shard-1", "a", TimeSpan.FromTicks(ticks)));
+    }
+
+    [Fact]
+    public async Task TryRenew_NullLease_ThrowsArgumentNullException()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() => Store.TryRenewAsync(null!, Ttl));
+    }
+
+    [Theory]
+    [InlineData("x'; DROP TABLE fencing_leases;--", "h'; DELETE FROM fencing_leases;--", "x'; DROP TABLE fencing_leases;-")]
+    [InlineData("a\"b", "c\"d", "a\"c")]
+    [InlineData("50%_off", "100%_x", "50Zoff")]
+    public async Task TryAcquire_InjectionLikeNamesAndHolders_RoundTripUnchanged(string name, string holder, string otherName)
+    {
+        var lease = await Store.TryAcquireAsync(name, holder, Ttl);
+        Assert.NotNull(lease);
+        Assert.Equal(1, lease.Token);
+
+        var otherLease = await Store.TryAcquireAsync(otherName, "other", Ttl);
+        Assert.NotNull(otherLease);
+        Assert.Equal(1, otherLease.Token);
+
+        var stored = await Store.GetAsync(name);
+        Assert.NotNull(stored);
+        Assert.Equal(name, stored.Name);
+        Assert.Equal(holder, stored.Holder);
+        Assert.Equal(1, stored.Token);
+
+        var storedOther = await Store.GetAsync(otherName);
+        Assert.NotNull(storedOther);
+        Assert.Equal(otherName, storedOther.Name);
+        Assert.Equal("other", storedOther.Holder);
+    }
+
+    [Fact]
+    public async Task TryAcquire_NamesDifferingByCaseOrNormalization_AreIndependentLeases()
+    {
+        // Precomposed U+00E9 and decomposed 'e' + U+0301 render identically but are different strings.
+        // The stores compare names ordinally, so each spelling must get its own lease with token 1.
+        var names = new[] { "Shard", "shard", "caf\u00E9", "cafe\u0301" };
+
+        var leases = new List<Lease>();
+        for (var i = 0; i < names.Length; i++)
+        {
+            var lease = await Store.TryAcquireAsync(names[i], $"holder-{i}", Ttl);
+            Assert.NotNull(lease);
+            Assert.Equal(1, lease.Token);
+            leases.Add(lease);
+        }
+
+        for (var i = 0; i < names.Length; i++)
+        {
+            var stored = await Store.GetAsync(names[i]);
+            Assert.NotNull(stored);
+            Assert.Equal(names[i], stored.Name);
+            Assert.Equal($"holder-{i}", stored.Holder);
+        }
+    }
+
+    [Fact]
+    public async Task TryAcquire_NonAsciiHolder_RoundTripsAndCanRenew()
+    {
+        var lease = await Store.TryAcquireAsync("shard-1", "жук-🚀", Ttl);
+        Assert.NotNull(lease);
+        Assert.Equal("жук-🚀", lease.Holder);
+
+        var stored = await Store.GetAsync("shard-1");
+        Assert.Equal("жук-🚀", stored!.Holder);
+
+        var renewed = await Store.TryRenewAsync(lease, Ttl);
+        Assert.NotNull(renewed);
+        Assert.Equal(lease.Token, renewed.Token);
+    }
+
+    [Fact]
+    public async Task TryAcquire_200CharacterNameAndHolder_RoundTrip()
+    {
+        var name = new string('N', 200);
+        var holder = new string('H', 200);
+
+        var lease = await Store.TryAcquireAsync(name, holder, Ttl);
+        Assert.NotNull(lease);
+        Assert.Equal(1, lease.Token);
+
+        var stored = await Store.GetAsync(name);
+        Assert.NotNull(stored);
+        Assert.Equal(name, stored.Name);
+        Assert.Equal(holder, stored.Holder);
+    }
 }
 
 public sealed class InMemoryLeaseStoreTests : LeaseStoreContractTests
