@@ -89,6 +89,21 @@ public sealed class ReportGenerator : ILeaderElectedService
 - One `LeaderElector` runs a given lease name at most once: a second `RunWhenLeaderAsync` call with a name that is still running throws `InvalidOperationException`. Different names may run concurrently on one elector.
 - A row edited by hand or damaged can make reads throw `LeaseStoreCorruptionException` (an `InvalidOperationException`) when its token is zero or negative; the message names the lease, the column and the raw value. Expiry values at or below zero read as `DateTimeOffset.UnixEpoch` (already expired) and values beyond `DateTimeOffset.MaxValue` read as `DateTimeOffset.MaxValue` (never expires). The elector treats the exception like any store failure.
 
+## Running the tests
+
+```bash
+dotnet test tests/dotnet-fencing-tokens.Tests/DotnetFencingTokens.Tests.csproj
+```
+
+The in-memory and SQLite store tests always run. The PostgreSQL tests (`PostgresLeaseStoreTests`) are compiled only when the `FENCING_PG_CONNECTION` environment variable is set at build time; without it they are not compiled at all. To run them against a throwaway local server:
+
+```bash
+docker run --rm -d --name ft-pg-test -p 127.0.0.1:54329:5432 -e POSTGRES_PASSWORD=test postgres:17
+export FENCING_PG_CONNECTION='Host=127.0.0.1;Port=54329;Username=postgres;Password=test;Database=postgres'
+dotnet test tests/dotnet-fencing-tokens.Tests/DotnetFencingTokens.Tests.csproj --filter "FullyQualifiedName~PostgresLeaseStoreTests"
+docker stop ft-pg-test
+```
+
 ## Roadmap
 
 - Persisted token high-water mark for `FencingTokenValidator` (SQL column check in downstream `UPDATE`).

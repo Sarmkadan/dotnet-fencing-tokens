@@ -21,6 +21,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(FENCING_PG_CONNECTION)' != ''">
+    <DefineConstants>$(DefineConstants);POSTGRES_TESTS</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\dotnet-fencing-tokens\DotnetFencingTokens.csproj" />
   </ItemGroup>
