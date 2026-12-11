@@ -66,7 +66,7 @@ public abstract partial class SqlLeaseStore : ILeaseStore
         LeaseArguments.Validate(name, holder, duration);
         var now = _time.GetUtcNow();
         return await QuerySingleAsync(name, AcquireSql, cancellationToken,
-            ("@name", name), ("@holder", holder), ("@expires", ToMs(now + duration)), ("@now", ToMs(now))).ConfigureAwait(false);
+            ("@name", name), ("@holder", holder), ("@expires", ToMsCeiling(now + duration)), ("@now", ToMs(now))).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -77,7 +77,7 @@ public abstract partial class SqlLeaseStore : ILeaseStore
         var now = _time.GetUtcNow();
         return await QuerySingleAsync(lease.Name, RenewSql, cancellationToken,
             ("@name", lease.Name), ("@holder", lease.Holder), ("@token", lease.Token),
-            ("@expires", ToMs(now + duration)), ("@now", ToMs(now))).ConfigureAwait(false);
+            ("@expires", ToMsCeiling(now + duration)), ("@now", ToMs(now))).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -125,6 +125,10 @@ public abstract partial class SqlLeaseStore : ILeaseStore
     }
 
     private static long ToMs(DateTimeOffset value) => value.ToUnixTimeMilliseconds();
+
+    /// <summary>Converts to milliseconds rounded up, so a stored expiry is never earlier than the instant it was computed from.</summary>
+    private static long ToMsCeiling(DateTimeOffset value) =>
+        value.ToUnixTimeMilliseconds() + (value.Ticks % TimeSpan.TicksPerMillisecond != 0 ? 1 : 0);
 
     [GeneratedRegex("^([A-Za-z_][A-Za-z0-9_]*\\.)?[A-Za-z_][A-Za-z0-9_]*$")]
     private static partial Regex IdentifierPattern();

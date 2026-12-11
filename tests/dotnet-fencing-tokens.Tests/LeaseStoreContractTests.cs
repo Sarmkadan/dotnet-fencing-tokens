@@ -24,6 +24,27 @@ public abstract class LeaseStoreContractTests
     }
 
     [Fact]
+    public async Task TryAcquire_SubMillisecondDuration_IsStillExclusiveAtSameInstant()
+    {
+        var first = await Store.TryAcquireAsync("shard-1", "a", TimeSpan.FromTicks(1));
+        Assert.NotNull(first);
+        Assert.Null(await Store.TryAcquireAsync("shard-1", "b", Ttl));
+
+        Clock.Advance(TimeSpan.FromMilliseconds(1));
+        var second = await Store.TryAcquireAsync("shard-1", "b", Ttl);
+        Assert.Equal(2, second!.Token);
+    }
+
+    [Fact]
+    public async Task TryAcquire_FractionalClock_ExpiryIsNotShorterThanRequested()
+    {
+        Clock.Advance(TimeSpan.FromTicks(5000));
+        var lease = await Store.TryAcquireAsync("shard-1", "a", TimeSpan.FromSeconds(10));
+        Assert.NotNull(lease);
+        Assert.True(lease.ExpiresAt >= Clock.GetUtcNow() + TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task TryAcquire_HeldByOther_ReturnsNull()
     {
         await Store.TryAcquireAsync("shard-1", "a", Ttl);
@@ -65,6 +86,16 @@ public abstract class LeaseStoreContractTests
         Assert.NotNull(renewed);
         Assert.Equal(lease!.Token, renewed.Token);
         Assert.Equal(Clock.GetUtcNow() + Ttl, renewed.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task TryRenew_FractionalClock_ExpiryIsNotShorterThanRequested()
+    {
+        var lease = await Store.TryAcquireAsync("shard-1", "a", Ttl);
+        Clock.Advance(TimeSpan.FromTicks(5000));
+        var renewed = await Store.TryRenewAsync(lease!, TimeSpan.FromSeconds(10));
+        Assert.NotNull(renewed);
+        Assert.True(renewed.ExpiresAt >= Clock.GetUtcNow() + TimeSpan.FromSeconds(10));
     }
 
     [Fact]
