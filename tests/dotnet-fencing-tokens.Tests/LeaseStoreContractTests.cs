@@ -143,6 +143,79 @@ public abstract class LeaseStoreContractTests
     }
 
     [Fact]
+    public async Task Release_SnapshotOfReleasedLease_ReturnsFalseAndKeepsExpiry()
+    {
+        var lease = await Store.TryAcquireAsync("shard-1", "a", Ttl);
+        Assert.True(await Store.ReleaseAsync(lease!));
+
+        var released = await Store.GetAsync("shard-1");
+        Clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.False(await Store.ReleaseAsync(released!));
+
+        var current = await Store.GetAsync("shard-1");
+        Assert.Equal(released!.ExpiresAt, current!.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task Release_Twice_SecondCallReturnsFalse()
+    {
+        var lease = await Store.TryAcquireAsync("shard-1", "a", Ttl);
+        Assert.True(await Store.ReleaseAsync(lease!));
+        Assert.False(await Store.ReleaseAsync(lease!));
+    }
+
+    [Fact]
+    public async Task Release_LeaseWithEmptyName_ThrowsArgumentException()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => Store.ReleaseAsync(new Lease("", "a", 1, Clock.GetUtcNow())));
+    }
+
+    [Fact]
+    public async Task Release_NullLease_ThrowsArgumentNullException()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() => Store.ReleaseAsync(null!));
+    }
+
+    [Fact]
+    public async Task Release_ByOtherHolderSameToken_ReturnsFalse()
+    {
+        var lease = await Store.TryAcquireAsync("shard-1", "a", Ttl);
+        Assert.False(await Store.ReleaseAsync(lease! with { Holder = "b" }));
+        Assert.True((await Store.GetAsync("shard-1"))!.IsHeldAt(Clock.GetUtcNow()));
+    }
+
+    [Fact]
+    public async Task Release_ExpiredButNotTakenOver_ReturnsTrueAndTokenKept()
+    {
+        var lease = await Store.TryAcquireAsync("shard-1", "a", Ttl);
+        Clock.Advance(Ttl);
+        Assert.True(await Store.ReleaseAsync(lease!));
+        Assert.Equal(lease!.Token, (await Store.GetAsync("shard-1"))!.Token);
+    }
+
+    [Theory]
+    [InlineData("TryAcquire")]
+    [InlineData("TryRenew")]
+    [InlineData("Release")]
+    [InlineData("Get")]
+    public async Task AllOperations_PreCancelledToken_ThrowOperationCanceled(string operation)
+    {
+        var detached = new Lease("shard-1", "a", 1, Clock.GetUtcNow() + Ttl);
+        var canceled = new CancellationToken(canceled: true);
+        Func<CancellationToken, Task> act = operation switch
+        {
+            "TryAcquire" => ct => Store.TryAcquireAsync("shard-1", "a", Ttl, ct),
+            "TryRenew" => ct => Store.TryRenewAsync(detached, Ttl, ct),
+            "Release" => ct => Store.ReleaseAsync(detached, ct),
+            "Get" => ct => Store.GetAsync("shard-1", ct),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => act(canceled));
+        Assert.Null(await Store.GetAsync("shard-1"));
+    }
+
+    [Fact]
     public async Task Get_Unknown_ReturnsNull()
     {
         Assert.Null(await Store.GetAsync("nope"));

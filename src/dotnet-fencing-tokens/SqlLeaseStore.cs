@@ -108,6 +108,13 @@ public abstract partial class SqlLeaseStore : ILeaseStore
     public async Task<bool> ReleaseAsync(Lease lease, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        ArgumentException.ThrowIfNullOrEmpty(lease.Name);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(lease.Holder))
+        {
+            return false;
+        }
+
         await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = ReleaseSql;

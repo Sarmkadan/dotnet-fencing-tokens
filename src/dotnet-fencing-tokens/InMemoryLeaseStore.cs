@@ -67,7 +67,13 @@ public sealed class InMemoryLeaseStore : ILeaseStore
     public Task<bool> ReleaseAsync(Lease lease, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        ArgumentException.ThrowIfNullOrEmpty(lease.Name);
         cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(lease.Holder))
+        {
+            return Task.FromResult(false);
+        }
+
         lock (_gate)
         {
             if (!_leases.TryGetValue(lease.Name, out var current) || !Matches(current, lease))
@@ -84,6 +90,7 @@ public sealed class InMemoryLeaseStore : ILeaseStore
     public Task<Lease?> GetAsync(string name, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_gate)
         {
             return Task.FromResult(_leases.TryGetValue(name, out var current) ? current : null);
