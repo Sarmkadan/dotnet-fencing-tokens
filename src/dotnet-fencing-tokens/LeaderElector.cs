@@ -120,7 +120,7 @@ public sealed class LeaderElector
             {
                 return;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 // Store unavailable: treat as "not leader" and retry later.
             }
@@ -194,7 +194,7 @@ public sealed class LeaderElector
             {
                 break;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 if (IsPermanentRenewFailure(ex))
                 {
