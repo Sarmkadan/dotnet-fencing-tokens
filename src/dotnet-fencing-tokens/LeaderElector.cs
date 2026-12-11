@@ -35,8 +35,28 @@ public sealed class LeaderElector
     {
         ArgumentNullException.ThrowIfNull(store);
         _store = store;
-        _options = options ?? new LeaderElectionOptions();
-        _options.Validate();
+        options ??= new LeaderElectionOptions();
+        options.Validate();
+        var holderId = options.HolderId;
+        if (!string.IsNullOrEmpty(holderId))
+        {
+            if (string.IsNullOrWhiteSpace(holderId))
+            {
+                throw new ArgumentException("HolderId must not be whitespace-only.", nameof(options));
+            }
+
+            if (holderId.Length > LeaseArguments.MaxIdentifierLength)
+            {
+                throw new ArgumentException($"HolderId must be at most {LeaseArguments.MaxIdentifierLength} characters (actual length {holderId.Length}).", nameof(options));
+            }
+
+            if (holderId.Any(char.IsControl))
+            {
+                throw new ArgumentException("HolderId must not contain control characters.", nameof(options));
+            }
+        }
+
+        _options = options.Clone();
         _time = timeProvider ?? TimeProvider.System;
         _random = random ?? Random.Shared;
         HolderId = string.IsNullOrEmpty(_options.HolderId)

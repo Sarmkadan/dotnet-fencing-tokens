@@ -66,4 +66,7 @@ public sealed class LeaderElectionOptions
             throw new ArgumentException("RenewInterval (with jitter) plus ClockSkewMargin must be shorter than LeaseDuration.");
         }
     }
+
+    /// <summary>Returns a shallow copy with the same property values, so later changes to either instance do not affect the other.</summary>
+    internal LeaderElectionOptions Clone() => (LeaderElectionOptions)MemberwiseClone();
 }
