@@ -19,7 +19,7 @@ public class SqlStoreConfigurationTests
     [InlineData("\"leases\"")]
     public void Ctor_InvalidTableName_Throws(string tableName)
     {
-        Assert.Throws<ArgumentException>(() => new SqliteLeaseStore("Data Source=:memory:", tableName));
+        Assert.Throws<ArgumentException>(() => new SqliteLeaseStore("Data Source=file:config-tests?mode=memory&cache=shared", tableName));
     }
 
     [Fact]
@@ -27,7 +27,7 @@ public class SqlStoreConfigurationTests
     {
         foreach (var tableName in new[] { new string('a', 64), "s." + new string('a', 64) })
         {
-            var ex = Assert.Throws<ArgumentException>(() => new SqliteLeaseStore("Data Source=:memory:", tableName));
+            var ex = Assert.Throws<ArgumentException>(() => new SqliteLeaseStore("Data Source=file:config-tests?mode=memory&cache=shared", tableName));
 
             Assert.Equal("tableName", ex.ParamName);
         }
@@ -39,8 +39,8 @@ public class SqlStoreConfigurationTests
         var plain = new string('a', 63);
         var qualified = new string('s', 63) + "." + new string('t', 63);
 
-        Assert.Equal(plain, new SqliteLeaseStore("Data Source=:memory:", plain).TableName);
-        Assert.Equal(qualified, new SqliteLeaseStore("Data Source=:memory:", qualified).TableName);
+        Assert.Equal(plain, new SqliteLeaseStore("Data Source=file:config-tests?mode=memory&cache=shared", plain).TableName);
+        Assert.Equal(qualified, new SqliteLeaseStore("Data Source=file:config-tests?mode=memory&cache=shared", qualified).TableName);
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public class SqlStoreConfigurationTests
     {
         var tableName = new string('x', 5000) + ";";
 
-        var ex = Assert.Throws<ArgumentException>(() => new SqliteLeaseStore("Data Source=:memory:", tableName));
+        var ex = Assert.Throws<ArgumentException>(() => new SqliteLeaseStore("Data Source=file:config-tests?mode=memory&cache=shared", tableName));
 
         Assert.True(ex.Message.Length < 300, $"Message length was {ex.Message.Length}.");
     }
@@ -79,7 +79,7 @@ public class SqlStoreConfigurationTests
     {
         try
         {
-            _ = new SqliteLeaseStore("Data Source=:memory:", tableName);
+            _ = new SqliteLeaseStore("Data Source=file:config-tests?mode=memory&cache=shared", tableName);
             return true;
         }
         catch (ArgumentException)

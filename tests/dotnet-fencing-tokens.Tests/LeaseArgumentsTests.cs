@@ -21,7 +21,7 @@ public class LeaseArgumentsTests
     private static ILeaseStore CreateStore(string kind) => kind switch
     {
         "InMemory" => new InMemoryLeaseStore(),
-        "Sqlite" => new SqliteLeaseStore("Data Source=:memory:"),
+        "Sqlite" => new SqliteLeaseStore("Data Source=file:config-tests?mode=memory&cache=shared"),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown store kind."),
     };
 
