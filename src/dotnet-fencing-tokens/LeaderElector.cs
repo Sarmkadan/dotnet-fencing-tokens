@@ -26,6 +26,8 @@ public sealed class LeaderElector
     private readonly Lock _randomGate = new();
     private readonly Lock _subscribersGate = new();
     private readonly List<Channel<LeadershipChange>> _subscribers = [];
+    private readonly Lock _activeLeasesGate = new();
+    private readonly HashSet<string> _activeLeases = [];
 
     /// <summary>Creates an elector.</summary>
     /// <param name="store">Lease store shared by all candidates.</param>
@@ -109,37 +111,57 @@ public sealed class LeaderElector
         ArgumentException.ThrowIfNullOrEmpty(leaseName);
         ArgumentNullException.ThrowIfNull(work);
 
-        while (!cancellationToken.IsCancellationRequested)
+        // The store treats the same holder as already holding the lease, so a second loop on this elector for the
+        // same name would silently fight the first one. Reject it instead.
+        lock (_activeLeasesGate)
         {
-            Lease? lease = null;
-            try
+            if (!_activeLeases.Add(leaseName))
             {
-                lease = await _store.TryAcquireAsync(leaseName, HolderId, _options.LeaseDuration, cancellationToken).ConfigureAwait(false);
+                throw new InvalidOperationException($"Lease '{leaseName}' is already being run by this elector.");
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                // Store unavailable: treat as "not leader" and retry later.
-            }
+        }
 
-            if (lease is null)
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
             {
-                if (!await DelayAsync(Jitter(_options.RetryInterval), cancellationToken).ConfigureAwait(false))
+                Lease? lease = null;
+                try
+                {
+                    lease = await _store.TryAcquireAsync(leaseName, HolderId, _options.LeaseDuration, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     return;
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // Store unavailable: treat as "not leader" and retry later.
+                }
 
-                continue;
+                if (lease is null)
+                {
+                    if (!await DelayAsync(Jitter(_options.RetryInterval), cancellationToken).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    continue;
+                }
+
+                Publish(lease, LeadershipChangeKind.Acquired);
+                var lost = await LeadAsync(lease, work, cancellationToken).ConfigureAwait(false);
+                if (!lost)
+                {
+                    return;
+                }
             }
-
-            Publish(lease, LeadershipChangeKind.Acquired);
-            var lost = await LeadAsync(lease, work, cancellationToken).ConfigureAwait(false);
-            if (!lost)
+        }
+        finally
+        {
+            lock (_activeLeasesGate)
             {
-                return;
+                _activeLeases.Remove(leaseName);
             }
         }
     }

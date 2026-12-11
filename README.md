@@ -85,6 +85,8 @@ public sealed class ReportGenerator : ILeaderElectedService
 - `TryRenewAsync` matches on holder **and** token, so a paused leader can never extend a lease that was taken over.
 - The elector cancels work at `ExpiresAt - ClockSkewMargin` if renewals keep failing, i.e. before any other node can acquire.
 - Store timestamps come from the client `TimeProvider`; keep node clocks NTP-synced and size `ClockSkewMargin` above the expected skew.
+- `HolderId` must be unique per process. Because the store treats the same holder as already holding the lease, two processes that share a `HolderId` can take the lease from each other. The default generated id (machine name, process id, GUID) is unique; only set `HolderId` explicitly when each node has its own value.
+- One `LeaderElector` runs a given lease name at most once: a second `RunWhenLeaderAsync` call with a name that is still running throws `InvalidOperationException`. Different names may run concurrently on one elector.
 
 ## Roadmap
 
