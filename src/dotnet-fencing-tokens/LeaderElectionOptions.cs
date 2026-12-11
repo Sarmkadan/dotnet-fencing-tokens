@@ -20,6 +20,13 @@ public sealed class LeaderElectionOptions
     /// </summary>
     public TimeSpan ClockSkewMargin { get; set; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// Maximum time to wait for the store when releasing the lease on step-down; zero, negative or
+    /// <see cref="Timeout.InfiniteTimeSpan"/> disables the limit. A release that times out or fails leaves the lease to
+    /// expire on its own. Default 5 s.
+    /// </summary>
+    public TimeSpan ReleaseTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Random spread applied to renew/retry intervals, as a fraction in [0, 0.5]. Default 0.1.</summary>
     public double JitterFraction { get; set; } = 0.1;
 

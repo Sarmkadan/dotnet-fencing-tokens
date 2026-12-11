@@ -224,11 +224,29 @@ public sealed class LeaderElector
     {
         try
         {
-            await _store.ReleaseAsync(lease, CancellationToken.None).ConfigureAwait(false);
+            var timeout = _options.ReleaseTimeout;
+            if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan)
+            {
+                await _store.ReleaseAsync(lease, CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+
+            using var cts = new CancellationTokenSource(timeout, _time);
+            var release = _store.ReleaseAsync(lease, cts.Token);
+            var deadline = Task.Delay(timeout, _time);
+            if (await Task.WhenAny(release, deadline).ConfigureAwait(false) == release)
+            {
+                await release.ConfigureAwait(false);
+                return;
+            }
+
+            // The store ignored its token; abandon the release and observe its eventual failure.
+            cts.Cancel();
+            _ = release.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception)
         {
-            // The lease simply expires on its own if release fails.
+            // The lease simply expires on its own if release fails, times out or is cancelled.
         }
     }
 
