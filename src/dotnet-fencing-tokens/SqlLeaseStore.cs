@@ -76,7 +76,7 @@ public abstract partial class SqlLeaseStore : ILeaseStore
     internal string GetSql => $"SELECT holder, token, expires_at_ms FROM {TableName} WHERE name = @name";
 
     /// <summary>Creates the lease table if it does not exist.</summary>
-    public async Task EnsureSchemaAsync(CancellationToken cancellationToken = default)
+    public virtual async Task EnsureSchemaAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
