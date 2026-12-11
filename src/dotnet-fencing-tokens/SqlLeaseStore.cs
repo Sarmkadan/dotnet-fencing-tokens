@@ -20,11 +20,35 @@ public abstract partial class SqlLeaseStore : ILeaseStore
         ArgumentException.ThrowIfNullOrEmpty(tableName);
         if (!IdentifierPattern().IsMatch(tableName))
         {
-            throw new ArgumentException($"Invalid table name '{tableName}'. Use letters, digits, '_' and an optional schema prefix.", nameof(tableName));
+            throw new ArgumentException($"Invalid table name '{Echo(tableName)}'. Use letters, digits, '_' and an optional schema prefix.", nameof(tableName));
+        }
+
+        foreach (var part in tableName.Split('.'))
+        {
+            if (part.Length > 63)
+            {
+                throw new ArgumentException($"Invalid table name '{Echo(tableName)}': each part of the table name must be at most 63 characters.", nameof(tableName));
+            }
         }
 
         TableName = tableName;
         _time = timeProvider ?? TimeProvider.System;
+
+        // Caps the echoed input at 64 characters and masks control characters so hostile values stay out of logs.
+        static string Echo(string value)
+        {
+            var shown = value.Length > 64 ? value[..64] + "..." : value;
+            var chars = shown.ToCharArray();
+            for (var i = 0; i < chars.Length; i++)
+            {
+                if (char.IsControl(chars[i]))
+                {
+                    chars[i] = '?';
+                }
+            }
+
+            return new string(chars);
+        }
     }
 
     /// <summary>Name of the lease table.</summary>
@@ -130,6 +154,6 @@ public abstract partial class SqlLeaseStore : ILeaseStore
     private static long ToMsCeiling(DateTimeOffset value) =>
         value.ToUnixTimeMilliseconds() + (value.Ticks % TimeSpan.TicksPerMillisecond != 0 ? 1 : 0);
 
-    [GeneratedRegex("^([A-Za-z_][A-Za-z0-9_]*\\.)?[A-Za-z_][A-Za-z0-9_]*$")]
+    [GeneratedRegex("^([A-Za-z_][A-Za-z0-9_]*\\.)?[A-Za-z_][A-Za-z0-9_]*\\z", RegexOptions.CultureInvariant)]
     private static partial Regex IdentifierPattern();
 }
